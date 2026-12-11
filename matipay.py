@@ -3,6 +3,7 @@ import sys
 import json
 import collections
 import datetime
+from zoneinfo import ZoneInfo
 import tempfile
 import smtplib
 from email.mime.multipart import MIMEMultipart
@@ -22,6 +23,7 @@ from telegram.ext import ApplicationBuilder, CommandHandler, ContextTypes
 JSON_FILE = 'config.json'
 BASE_URL  = 'https://vendingapp.matipay.com'
 APP_ROOT  = '/smart-vending-webapp'
+LOCAL_TZ  = ZoneInfo('Europe/Rome')
 
 telegramcmd = {
     "oggi"         : "today",
@@ -96,6 +98,20 @@ def date_range(period):
     return today, today
 
 
+def api_time_window(date_from, date_to):
+    """Italian calendar days -> transactionTimeMin/Max for the transactions API.
+
+    The API reads both bounds as UTC, while the reports count Italian days.
+    Passing local midnight as-is would shift the window to start at 01:00
+    (02:00 in summer), so the 23:30 report never saw after-midnight sales.
+    """
+    start = datetime.datetime.combine(date_from, datetime.time(0, 0, 0), LOCAL_TZ)
+    end = datetime.datetime.combine(date_to, datetime.time(23, 59, 59), LOCAL_TZ)
+    fmt = '%Y-%m-%d %H:%M:%S'
+    utc = datetime.timezone.utc
+    return start.astimezone(utc).strftime(fmt), end.astimezone(utc).strftime(fmt)
+
+
 class MatiPayAPI:
 
     def __init__(self, username, password):
@@ -121,12 +137,13 @@ class MatiPayAPI:
     def get_transactions(self, serial_number, pv_cod, date_from, date_to,
                          transaction_table='CASH'):
         """Fetch all pages of CASH transactions and return only PURCHASE (Acquisto) ones."""
+        time_min, time_max = api_time_window(date_from, date_to)
         params = [
             ('vmSerialNumber',     serial_number),
             ('pvCod',              pv_cod),
             ('transactionTable',   transaction_table),
-            ('transactionTimeMin', str(date_from) + ' 00:00:00'),
-            ('transactionTimeMax', str(date_to)   + ' 23:59:59'),
+            ('transactionTimeMin', time_min),
+            ('transactionTimeMax', time_max),
             ('orderBy',            'TRANSACTION_TIME'),
             ('orderType',          'DESC'),
             ('page',               1),
@@ -173,12 +190,13 @@ class MatiPayAPI:
 
     def get_failed_transactions(self, serial_number, pv_cod, date_from, date_to):
         """Fetch all CASH transactions and return only failed (DENIED/INVALID) ones."""
+        time_min, time_max = api_time_window(date_from, date_to)
         params = [
             ('vmSerialNumber',     serial_number),
             ('pvCod',              pv_cod),
             ('transactionTable',   'CASH'),
-            ('transactionTimeMin', str(date_from) + ' 00:00:00'),
-            ('transactionTimeMax', str(date_to)   + ' 23:59:59'),
+            ('transactionTimeMin', time_min),
+            ('transactionTimeMax', time_max),
             ('orderBy',            'TRANSACTION_TIME'),
             ('orderType',          'DESC'),
             ('page',               1),
@@ -286,7 +304,7 @@ class MatiPayAPI:
                 row['revenue'] += float(t.get('amount') or 0)
                 ts = t.get('transactionTime')
                 if ts:
-                    per_hour[datetime.datetime.fromtimestamp(ts / 1000).hour] += 1
+                    per_hour[datetime.datetime.fromtimestamp(ts / 1000, LOCAL_TZ).hour] += 1
             per_slot[m['sn']] = sorted(slots.values(), key=lambda r: r['qty'], reverse=True)
         return per_slot, per_hour
 
@@ -715,7 +733,7 @@ def format_alarms(status, notifications):
             ts = n.get('time') or n.get('timestamp')
             if ts:
                 try:
-                    parts.append(datetime.datetime.fromtimestamp(ts / 1000).strftime('%d/%m %H:%M'))
+                    parts.append(datetime.datetime.fromtimestamp(ts / 1000, LOCAL_TZ).strftime('%d/%m %H:%M'))
                 except Exception:
                     pass
             problems.append('{}: {}'.format(label, ', '.join(p for p in parts if p)))
