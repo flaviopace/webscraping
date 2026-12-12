@@ -478,10 +478,10 @@ def build_graph(breakdown):
         # Whole euros, but never a misleading "€0" for a few cents
         return '€{:.2f}'.format(v).replace('.', ',') if 0 < v < 1 else '€{}'.format(int(v + 0.5))
 
-    def label(ax, pos, v, text, dy, **style):
+    def label(ax, pos, v, text, dy, dx=0, ha='center', **style):
         # va='bottom' keeps the white box, which hides the grid, off the mark below it
-        ax.annotate(text, (pos, v), (0, dy), textcoords='offset points', ha='center',
-                    va='bottom', bbox=dict(fc='white', ec='none', pad=1), **style)
+        ax.annotate(text, (pos, v), (dx, dy), textcoords='offset points', ha=ha, va='bottom',
+                    fontweight='bold', color=ink, bbox=dict(fc='white', ec='none', pad=1), **style)
 
     def clean(ax, top, ticks):
         ax.set_ylim(0, top or 1)
@@ -510,7 +510,7 @@ def build_graph(breakdown):
                 # (bold characters are 0.7em wide, the comma 0.4em)
                 text = short(v)
                 size = min(13, (step_pt - 5) / (0.7 * len(text) - 0.3 * text.count(',')))
-                label(ax, pos, v, text, 1.5, fontsize=size, fontweight='bold', color=ink)
+                label(ax, pos, v, text, 1.5, fontsize=size)
     clean(ax, max(max(v) for _, v in series) * 1.18, 5)
     ax.set_xlim(-0.5, len(days) - 0.5)
     ax.set_xticklabels(day_labels, color=ink)
@@ -520,8 +520,9 @@ def build_graph(breakdown):
     ax_total.plot(x, running, color=ink, linewidth=2, marker='o', markersize=8,
                   markeredgecolor='white', markeredgewidth=2, clip_on=False, zorder=4)
     for pos, v in list(zip(x, running))[:-1]:
-        label(ax_total, pos, v, short(v), 7, fontsize=9.5, color=muted)
-    label(ax_total, x[-1], total, euro(total), 7, fontsize=13, fontweight='bold', color=ink)
+        # Up and to the left of its point: a running total only rises, so its line never gets there
+        label(ax_total, pos, v, short(v), 7, dx=3, ha='right', fontsize=12)
+    label(ax_total, x[-1], total, euro(total), 7, fontsize=16)
     clean(ax_total, total * 1.35, 3)
     ax_total.set_xlim(ax.get_xlim())
     ax_total.set_xticklabels([])
