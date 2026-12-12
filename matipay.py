@@ -479,8 +479,9 @@ def build_graph(breakdown):
         return '€{:.2f}'.format(v).replace('.', ',') if 0 < v < 1 else '€{}'.format(int(v + 0.5))
 
     def label(ax, pos, v, text, dy, **style):
+        # va='bottom' keeps the white box, which hides the grid, off the mark below it
         ax.annotate(text, (pos, v), (0, dy), textcoords='offset points', ha='center',
-                    bbox=dict(fc='white', ec='none', pad=1), **style)
+                    va='bottom', bbox=dict(fc='white', ec='none', pad=1), **style)
 
     def clean(ax, top, ticks):
         ax.set_ylim(0, top or 1)
@@ -498,14 +499,20 @@ def build_graph(breakdown):
         2, 1, figsize=(10, 7.2), gridspec_kw={'height_ratios': [3, 1.7], 'hspace': 0.42})
 
     # Top: one bar per machine per day
-    step = 0.68 / len(series)
+    step = min(0.42, 0.84 / len(series))
+    step_pt = step * 659 / len(days)     # the plot is 659pt wide
     for idx, (name, values) in enumerate(series):
         xs = [xi + (idx - (len(series) - 1) / 2) * step for xi in x]
         ax.bar(xs, values, width=step - 0.02, label=name, color=colors[idx % len(colors)])
         for pos, v in zip(xs, values):
             if v > 0:
-                label(ax, pos, v, short(v), 3, fontsize=9, color=muted)
+                # 13pt, or less for long values so that neighbours stay 5pt apart
+                # (bold characters are 0.7em wide, the comma 0.4em)
+                text = short(v)
+                size = min(13, (step_pt - 5) / (0.7 * len(text) - 0.3 * text.count(',')))
+                label(ax, pos, v, text, 1.5, fontsize=size, fontweight='bold', color=ink)
     clean(ax, max(max(v) for _, v in series) * 1.18, 5)
+    ax.set_xlim(-0.5, len(days) - 0.5)
     ax.set_xticklabels(day_labels, color=ink)
 
     # Bottom: running total, on its own scale, ending at the total of the period
@@ -513,8 +520,8 @@ def build_graph(breakdown):
     ax_total.plot(x, running, color=ink, linewidth=2, marker='o', markersize=8,
                   markeredgecolor='white', markeredgewidth=2, clip_on=False, zorder=4)
     for pos, v in list(zip(x, running))[:-1]:
-        label(ax_total, pos, v, short(v), 9, fontsize=9.5, color=muted)
-    label(ax_total, x[-1], total, euro(total), 10, fontsize=13, fontweight='bold', color=ink)
+        label(ax_total, pos, v, short(v), 7, fontsize=9.5, color=muted)
+    label(ax_total, x[-1], total, euro(total), 7, fontsize=13, fontweight='bold', color=ink)
     clean(ax_total, total * 1.35, 3)
     ax_total.set_xlim(ax.get_xlim())
     ax_total.set_xticklabels([])
