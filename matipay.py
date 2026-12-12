@@ -191,7 +191,12 @@ class MatiPayAPI:
         return [{'sn': m['vmSerialNumber'], 'pv': m['pvCod']} for m in all_items]
 
     def get_failed_transactions(self, serial_number, pv_cod, date_from, date_to):
-        """Fetch all CASH transactions and return only failed (DENIED/INVALID) ones."""
+        """Fetch all CASH transactions and return only the sales that failed.
+
+        When a product is not dispensed the portal logs a REFUND (Rimborso) with its
+        product and slot, and no PURCHASE. Its status is APPROVED like any other row,
+        so filtering on the status alone never finds these.
+        """
         time_min, time_max = api_time_window(date_from, date_to)
         params = [
             ('vmSerialNumber',     serial_number),
@@ -218,7 +223,20 @@ class MatiPayAPI:
                 break
             params = [(k, v) for k, v in params if k != 'page']
             params.append(('page', len(all_items) // (data.get('pageSize') or 20) + 1))
-        return [t for t in all_items if t.get('transactionStatus') in ('DENIED', 'INVALID', 'PENDING')]
+        return [t for t in all_items
+                if t.get('transactionType') == 'REFUND'
+                or t.get('transactionStatus') in ('DENIED', 'INVALID', 'PENDING')]
+
+    def get_failed_slots(self, period='today'):
+        """Return {sn: [slot, ...]}, one entry per failed sale, only for machines that had any."""
+        date_from, date_to = date_range(period)
+        failed = {}
+        for m in self.get_machines():
+            slots = [str(t.get('vmSelectionConverted') or '?') for t in
+                     self.get_failed_transactions(m['sn'], m['pv'], date_from, date_to)]
+            if slots:
+                failed[m['sn']] = slots
+        return failed
 
     def get_daily_total(self, serial_number, pv_cod, period='today'):
         date_from, date_to = date_range(period)
@@ -742,10 +760,11 @@ NOTIF_LABELS = {
 }
 
 
-def format_alarms(status, notifications):
+def format_alarms(status, notifications, failed_slots=None):
     """Minimal status: '🟢 Tutto OK', or one red line per problem.
 
     `status` is get_realtime()'s result, or None when it was unavailable.
+    `failed_slots` is get_failed_slots()'s result for today.
     """
     problems = []
 
@@ -756,6 +775,14 @@ def format_alarms(status, notifications):
                 problems.append('{} {}'.format(int(digits), label))
 
     names = getMachineNames()
+    for sn, slots in (failed_slots or {}).items():
+        per_slot = collections.Counter(slots).most_common()
+        problems.append('{}: {} oggi ({} {})'.format(
+            names.get(sn, sn),
+            '1 vendita non riuscita' if len(slots) == 1 else '{} vendite non riuscite'.format(len(slots)),
+            'spirale' if len(per_slot) == 1 else 'spirali',
+            ', '.join(slot if n == 1 else '{} ×{}'.format(slot, n) for slot, n in per_slot)))
+
     for key, cat in notifications.items():
         badge = cat.get('badge', 0)
         if not badge:
@@ -784,7 +811,7 @@ def format_alarms(status, notifications):
 
 
 def build_alarms_message(api):
-    """Fleet status + portal notifications as one minimal message.
+    """Fleet status + today's failed sales + portal notifications as one minimal message.
 
     The realtime endpoint is new (portal 5.12) and undocumented: if it fails,
     the message relies on the notifications alone and says so.
@@ -794,7 +821,7 @@ def build_alarms_message(api):
     except Exception as e:
         print('Realtime status unavailable:', e)
         status = None
-    return format_alarms(status, api.get_notifications())
+    return format_alarms(status, api.get_notifications(), api.get_failed_slots('today'))
 
 
 def end_of_month(dt):
