@@ -3,6 +3,7 @@ import sys
 import json
 import collections
 import datetime
+import itertools
 from zoneinfo import ZoneInfo
 import tempfile
 import smtplib
@@ -14,6 +15,7 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 import matplotlib.dates as mdates
+from matplotlib.ticker import MaxNLocator
 from bs4 import BeautifulSoup
 from telegram import Update
 from telegram.constants import ParseMode
@@ -434,45 +436,84 @@ def build_monthly_trend_graph(trend):
     return tmp.name
 
 
+def euro(amount):
+    """Italian currency format: 1.234,50 €"""
+    return '{:,.2f}'.format(amount).replace(',', '_').replace('.', ',').replace('_', '.') + ' €'
+
+
 def build_graph(breakdown):
-    """Build a bar chart of daily cash flow per machine, return path to temp PNG file."""
+    """Daily cash per machine plus the running total of the period, return path to temp PNG file."""
     names = getMachineNames()
     days = [d for d, _ in next(iter(breakdown.values()))]
     it_days = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom']
     day_labels = ['{}\n{}'.format(it_days[d.weekday()], d.strftime('%d/%m')) for d in days]
 
+    series = [(names.get(sn, sn), [t for _, t in daily]) for sn, daily in breakdown.items()]
+    running = list(itertools.accumulate(sum(day) for day in zip(*(v for _, v in series))))
+    total = running[-1]
+
+    colors = ['#257de0', '#f47230', '#00b894', '#f2a600']
+    ink, muted = '#191919', '#666666'
     x = range(len(days))
-    width = 0.35
-    n = len(breakdown)
-    offsets = [i * width - (n - 1) * width / 2 for i in range(n)]
 
-    _, ax = plt.subplots(figsize=(10, 5))
-    colors = ['#2196F3', '#FF9800', '#4CAF50', '#E91E63']
+    def short(v):
+        # Whole euros, but never a misleading "€0" for a few cents
+        return '€{:.2f}'.format(v).replace('.', ',') if 0 < v < 1 else '€{}'.format(int(v + 0.5))
 
-    for idx, (sn, daily) in enumerate(breakdown.items()):
-        totals = [t for _, t in daily]
-        bars = ax.bar([xi + offsets[idx] for xi in x], totals,
-                      width=width, label=names.get(sn, sn),
-                      color=colors[idx % len(colors)], alpha=0.85)
-        for bar in bars:
-            h = bar.get_height()
-            if h > 0:
-                ax.text(bar.get_x() + bar.get_width() / 2, h + 0.5,
-                        f'€{h:.0f}', ha='center', va='bottom', fontsize=8)
+    def label(ax, pos, v, text, dy, **style):
+        ax.annotate(text, (pos, v), (0, dy), textcoords='offset points', ha='center',
+                    bbox=dict(fc='white', ec='none', pad=1), **style)
 
-    ax.set_xticks(list(x))
-    ax.set_xticklabels(day_labels)
-    ax.set_ylabel('Incasso (€)')
-    ax.set_title('Incasso Cash - Ultimi 7 giorni')
-    ax.yaxis.grid(True, linestyle='--', alpha=0.5)
-    ax.set_axisbelow(True)
+    def clean(ax, top, ticks):
+        ax.set_ylim(0, top or 1)
+        ax.yaxis.set_major_locator(MaxNLocator(ticks, integer=True))
+        ax.yaxis.grid(True, color='#e6e6e6', linewidth=0.8)
+        ax.set_axisbelow(True)
+        for side in ('top', 'right', 'left'):
+            ax.spines[side].set_visible(False)
+        ax.spines['bottom'].set_color('#bbbbbb')
+        ax.tick_params(length=0, labelsize=11)
+        ax.tick_params(axis='y', labelcolor=muted)
+        ax.set_xticks(list(x))
 
-    ax.legend()
-    plt.tight_layout()
+    fig, (ax, ax_total) = plt.subplots(
+        2, 1, figsize=(10, 7.2), gridspec_kw={'height_ratios': [3, 1.7], 'hspace': 0.42})
+
+    # Top: one bar per machine per day
+    step = 0.68 / len(series)
+    for idx, (name, values) in enumerate(series):
+        xs = [xi + (idx - (len(series) - 1) / 2) * step for xi in x]
+        ax.bar(xs, values, width=step - 0.02, label=name, color=colors[idx % len(colors)])
+        for pos, v in zip(xs, values):
+            if v > 0:
+                label(ax, pos, v, short(v), 3, fontsize=9, color=muted)
+    clean(ax, max(max(v) for _, v in series) * 1.18, 5)
+    ax.set_xticklabels(day_labels, color=ink)
+
+    # Bottom: running total, on its own scale, ending at the total of the period
+    ax_total.fill_between(x, running, color=ink, alpha=0.08, linewidth=0)
+    ax_total.plot(x, running, color=ink, linewidth=2, marker='o', markersize=8,
+                  markeredgecolor='white', markeredgewidth=2, clip_on=False, zorder=4)
+    for pos, v in list(zip(x, running))[:-1]:
+        label(ax_total, pos, v, short(v), 9, fontsize=9.5, color=muted)
+    label(ax_total, x[-1], total, euro(total), 10, fontsize=13, fontweight='bold', color=ink)
+    clean(ax_total, total * 1.35, 3)
+    ax_total.set_xlim(ax.get_xlim())
+    ax_total.set_xticklabels([])
+    ax_total.set_title('Totale accumulato giorno dopo giorno', loc='left',
+                       fontsize=11, color=muted, pad=8)
+
+    fig.text(0.06, 0.965, 'Ultimi {} giorni: {}'.format(len(days), euro(total)),
+             fontsize=18, fontweight='bold', color=ink, va='top')
+    fig.text(0.06, 0.913, '   ·   '.join('{} {}'.format(n, euro(sum(v))) for n, v in series),
+             fontsize=11, color=muted, va='top')
+    fig.legend(*ax.get_legend_handles_labels(), loc='upper right', bbox_to_anchor=(0.975, 0.965),
+               ncol=len(series), frameon=False, fontsize=11)
+    fig.subplots_adjust(left=0.06, right=0.975, bottom=0.04, top=0.85)
 
     tmp = tempfile.NamedTemporaryFile(suffix='.png', delete=False)
-    plt.savefig(tmp.name, dpi=150)
-    plt.close()
+    fig.savefig(tmp.name, dpi=150)
+    plt.close(fig)
     return tmp.name
 
 
@@ -587,9 +628,6 @@ def format_week_performance(date_from, date_to, this_week, prev_week):
         if not before:
             return 'n/d'
         return '{:+.2f}%'.format((now - before) / before * 100).replace('.', ',')
-
-    def euro(amount):
-        return '{:,.2f}'.format(amount).replace(',', '_').replace('.', ',').replace('_', '.') + ' €'
 
     rows = [
         ('Venduto',         euro(this_week[0]),     change(this_week[0], prev_week[0])),
@@ -850,46 +888,41 @@ async def send_report():
     user, passwd, _ = getMatiPayCredentials()
     api = MatiPayAPI(user, passwd)
 
-    periods = ['oggi', 'ultimi7gg']
     now = datetime.datetime.now()
     is_end_of_month = end_of_month(now.date())
-    if is_end_of_month:
-        periods.append('ultimi30gg')
-        periods.append('questomese')
 
     from telegram import Bot
     bot = Bot(token=token_id)
 
-    # Send one text message per period
+    # Sunday: KPIs vs the previous week
+    if now.weekday() == 6:
+        perf = format_week_performance(*api.get_week_performance())
+        print(perf)
+        await bot.send_message(chat_id=channel_id, text=perf,
+                               parse_mode=ParseMode.MARKDOWN)
+
+    # Last 7 days: top selling slots + hourly distribution
+    per_slot, per_hour = api.get_slot_and_hourly('last7')
+    for block in format_top_slots(per_slot, top=10):
+        print(block)
+        await bot.send_message(chat_id=channel_id, text=block,
+                               parse_mode=ParseMode.MARKDOWN)
+    hourly = format_hourly(per_hour)
+    if hourly:
+        print(hourly)
+        await bot.send_message(chat_id=channel_id, text=hourly,
+                               parse_mode=ParseMode.MARKDOWN)
+
+    # Sales tables only on last day of month: today and the last 7 days are in the graph below
     messages = []
-    for key in periods:
-        period = telegramcmd[key]
-        results = api.get_all_machines_total(period)
-        msg = format_report(results, period)
-        print(msg)
-        messages.append(msg)
-        await bot.send_message(chat_id=channel_id, text=msg,
-                              parse_mode=ParseMode.MARKDOWN)
-
-        # Weekly message only: top selling slots + hourly distribution
-        if key == 'ultimi7gg':
-            # Sunday: KPIs vs the previous week
-            if now.weekday() == 6:
-                perf = format_week_performance(*api.get_week_performance())
-                print(perf)
-                await bot.send_message(chat_id=channel_id, text=perf,
-                                       parse_mode=ParseMode.MARKDOWN)
-
-            per_slot, per_hour = api.get_slot_and_hourly(period)
-            for block in format_top_slots(per_slot, top=10):
-                print(block)
-                await bot.send_message(chat_id=channel_id, text=block,
-                                       parse_mode=ParseMode.MARKDOWN)
-            hourly = format_hourly(per_hour)
-            if hourly:
-                print(hourly)
-                await bot.send_message(chat_id=channel_id, text=hourly,
-                                       parse_mode=ParseMode.MARKDOWN)
+    if is_end_of_month:
+        for key in ('ultimi30gg', 'questomese'):
+            period = telegramcmd[key]
+            msg = format_report(api.get_all_machines_total(period), period)
+            print(msg)
+            messages.append(msg)
+            await bot.send_message(chat_id=channel_id, text=msg,
+                                   parse_mode=ParseMode.MARKDOWN)
 
     # Week over week — only on last day of month
     if is_end_of_month:

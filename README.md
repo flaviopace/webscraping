@@ -16,8 +16,8 @@ Un bot Python che effettua il login sul portale **MatiPay**, raccoglie le transa
 
 | | |
 |---|---|
-| 📊 **Report incassi** | Totale vendite, incasso ed errori per macchina, su periodo a scelta |
-| 📈 **Grafico 7 giorni** | Incasso cash giornaliero per distributore |
+| 📊 **Report incassi** | Totale vendite, incasso ed errori per macchina: a fine mese e con i comandi Telegram |
+| 📈 **Grafico 7 giorni** | Incasso giornaliero per distributore, con il totale dei 7 giorni e la linea che lo accumula giorno dopo giorno |
 | 🗓️ **Andamento mensile** | Trend a valore e volume (a fine mese) |
 | 🔁 **Settimana su settimana** | Confronto con variazione percentuale |
 | ⚖️ **Vs settimana precedente** | La domenica: venduto, transazioni e scontrino medio con variazione % (ultimi 7 giorni completi, fino a ieri) |
